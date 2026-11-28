@@ -8,6 +8,12 @@ import pygame
 class EscenaBase(ABC):
     """Interfaz común para actualización, entrada y dibujo de escenas."""
 
+    def al_activar(self) -> None:
+        """Notifica a la escena que pasa a ser la escena activa."""
+
+    def al_desactivar(self) -> None:
+        """Notifica a la escena que deja de ser la escena activa."""
+
     def manejar_evento(self, evento: pygame.event.Event) -> None:
         """Procesa un evento de Pygame; las escenas pueden sobrescribirlo."""
 

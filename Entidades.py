@@ -109,12 +109,17 @@ class Jugador(EntidadBase):
         self.color = (76, 201, 240)
         self.salud = ComponenteSalud(vida_inicial)
         self.temporizador_invulnerable = 0.0
+        self.temporizador_empuje = 0.0
 
     def actualizar(self, delta_time: float) -> None:
         """Actualiza la lógica propia del personaje usando delta_time."""
         self.mover(delta_time)
         self.vx *= 0.82 if abs(self.vx) > 1 else 0.0
         self.vy *= 0.82 if abs(self.vy) > 1 else 0.0
+        self.temporizador_empuje = max(
+            0.0,
+            self.temporizador_empuje - delta_time,
+        )
         self.temporizador_invulnerable = max(
             0.0,
             self.temporizador_invulnerable - delta_time,
@@ -130,6 +135,10 @@ class Jugador(EntidadBase):
         La velocidad del personaje bajo el agua es intencionalmente menor que en
         un juego terrestre para reforzar la sensación de resistencia del medio.
         """
+        if self.temporizador_empuje > 0:
+            self.actualizar(delta_time)
+            return
+
         vx = 0.0
         vy = 0.0
 
@@ -161,6 +170,26 @@ class Jugador(EntidadBase):
         self.vx = vx
         self.vy = vy
         self.actualizar(delta_time)
+
+    def aplicar_empuje(
+        self,
+        direccion_x: float,
+        direccion_y: float,
+        velocidad: float,
+        duracion: float,
+    ) -> None:
+        """Impulsa al dron y suspende brevemente el control directo."""
+        magnitud = math.hypot(direccion_x, direccion_y)
+        if magnitud == 0:
+            raise ValueError("La dirección del empuje no puede ser cero.")
+        if velocidad < 0 or duracion < 0:
+            raise ValueError(
+                "La velocidad y duración del empuje no pueden ser negativas."
+            )
+
+        self.vx = direccion_x / magnitud * velocidad
+        self.vy = direccion_y / magnitud * velocidad
+        self.temporizador_empuje = duracion
 
     def dibujar(self, pantalla: pygame.Surface) -> None:
         x, y = self.hitbox.topleft
@@ -252,9 +281,8 @@ class Jugador(EntidadBase):
 
 
 class Pez(EntidadBase):
-    """Fauna móvil que recorre la laguna y puede dañar al jugador."""
+    """Fauna móvil y aliada que recorre la laguna."""
 
-    DANIO = 8
     COLOR_INICIAL = (91, 112, 68)
     ANCHO = 58
     ALTO = 34

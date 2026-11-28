@@ -33,7 +33,14 @@ class GestorEscenas:
         if estado not in self._escenas:
             raise KeyError(f"No hay ninguna escena registrada para {estado.name}.")
 
+        if self._estado_actual == estado:
+            return
+
+        if self._estado_actual is not None:
+            self.escena_actual.al_desactivar()
+
         self._estado_actual = estado
+        self.escena_actual.al_activar()
 
     def reiniciar_escena(self, estado: EstadoEscena) -> None:
         """Restablece una escena registrada sin cambiar la escena activa."""
