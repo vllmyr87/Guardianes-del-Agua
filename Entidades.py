@@ -17,27 +17,6 @@ import random
 import pygame
 
 
-class ComponenteSalud:
-    """Gestiona los puntos de vida de un personaje."""
-
-    def __init__(self, cantidad_vida: int) -> None:
-        if cantidad_vida <= 0:
-            raise ValueError("La cantidad de vida inicial debe ser mayor que cero.")
-
-        self.vida_actual = cantidad_vida
-
-    def recibir_danio(self, cantidad: int) -> None:
-        """Resta daño sin permitir que la vida actual sea negativa."""
-        if cantidad < 0:
-            raise ValueError("El daño no puede ser negativo.")
-
-        self.vida_actual = max(0, self.vida_actual - cantidad)
-
-    def esta_vivo(self) -> bool:
-        """Indica si el personaje conserva puntos de vida."""
-        return self.vida_actual > 0
-
-
 class EntidadBase(ABC):
     """Clase abstracta que define la estructura mínima de una entidad del juego."""
 
@@ -104,11 +83,9 @@ class Jugador(EntidadBase):
     ANCHO = 72
     ALTO = 68
 
-    def __init__(self, x: float, y: float, vida_inicial: int = 100) -> None:
+    def __init__(self, x: float, y: float) -> None:
         super().__init__(x=x, y=y, ancho=self.ANCHO, alto=self.ALTO, vx=0.0, vy=0.0)
         self.color = (76, 201, 240)
-        self.salud = ComponenteSalud(vida_inicial)
-        self.temporizador_invulnerable = 0.0
         self.temporizador_empuje = 0.0
 
     def actualizar(self, delta_time: float) -> None:
@@ -120,11 +97,6 @@ class Jugador(EntidadBase):
             0.0,
             self.temporizador_empuje - delta_time,
         )
-        self.temporizador_invulnerable = max(
-            0.0,
-            self.temporizador_invulnerable - delta_time,
-        )
-
     def actualizar_con_teclas(
         self,
         teclas: Mapping[int, bool] | Sequence[bool],
@@ -443,7 +415,7 @@ class ResiduoFlotante:
 
 
 class Burbuja:
-    """Proyectil que asciende en línea recta desde la boca de un volcán."""
+    """Burbuja natural que asciende en línea recta desde un volcán."""
 
     COLOR_RELLENO = (105, 111, 108)
     COLOR_BORDE = (60, 67, 65)
@@ -455,13 +427,11 @@ class Burbuja:
         y: float,
         velocidad: float,
         radio: int,
-        danio: int,
     ) -> None:
         self.x = float(x)
         self.y = float(y)
         self.velocidad = float(velocidad)
         self.radio = radio
-        self.danio = danio
         self.hurtbox = pygame.Rect(0, 0, radio * 2, radio * 2)
         self._actualizar_hurtbox()
 
@@ -495,12 +465,10 @@ class Burbuja:
 
 
 class EnemigoVolcan(EntidadBase):
-    """Volcán móvil del fondo que genera burbujas dañinas aleatoriamente."""
+    """Volcán móvil del fondo que genera burbujas naturales."""
 
     ANCHO = 72
     ALTO = 58
-    DANIO_CONTACTO = 15
-    DANIO_BURBUJA = 10
     VELOCIDAD_BURBUJA_MIN = 125.0
     VELOCIDAD_BURBUJA_MAX = 185.0
     INTERVALO_BURBUJA_MIN = 0.7
@@ -525,6 +493,7 @@ class EnemigoVolcan(EntidadBase):
         self._limite_derecho = limite_derecho
         self._superficie_y = superficie_y
         self.burbujas: list[Burbuja] = []
+        self._jardin_submarino = False
         self._tiempo_hasta_burbuja = random.uniform(
             self.INTERVALO_BURBUJA_MIN,
             self.INTERVALO_BURBUJA_MAX,
@@ -556,6 +525,10 @@ class EnemigoVolcan(EntidadBase):
         self.burbujas = burbujas_activas
 
     def dibujar(self, pantalla: pygame.Surface) -> None:
+        if self._jardin_submarino:
+            self._dibujar_jardin_submarino(pantalla)
+            return
+
         cuerpo = [
             (self.hitbox.left, self.hitbox.bottom),
             (self.hitbox.left + 9, self.hitbox.top + 25),
@@ -572,6 +545,50 @@ class EnemigoVolcan(EntidadBase):
 
         for burbuja in self.burbujas:
             burbuja.dibujar(pantalla)
+
+    def florecer(self) -> None:
+        """Transforma visualmente el volcán en un jardín submarino decorativo."""
+        self._jardin_submarino = True
+        self.burbujas.clear()
+
+    def _dibujar_jardin_submarino(self, pantalla: pygame.Surface) -> None:
+        base = pygame.Rect(
+            self.hitbox.left + 4,
+            self.hitbox.top + 34,
+            self.hitbox.width - 8,
+            self.hitbox.height - 34,
+        )
+        pygame.draw.ellipse(pantalla, (47, 119, 111), base)
+        pygame.draw.ellipse(pantalla, (112, 194, 166), base, width=2)
+
+        plantas = (
+            (self.hitbox.left + 18, 19, (74, 190, 133)),
+            (self.hitbox.centerx, 25, (88, 207, 151)),
+            (self.hitbox.right - 18, 17, (67, 174, 130)),
+        )
+        for x, altura, color in plantas:
+            inicio = (x, base.centery + 5)
+            punta = (x - 3, base.centery + 5 - altura)
+            pygame.draw.line(pantalla, color, inicio, punta, width=3)
+            pygame.draw.ellipse(
+                pantalla,
+                color,
+                pygame.Rect(x - 9, punta[1] + 4, 8, 4),
+            )
+            pygame.draw.ellipse(
+                pantalla,
+                color,
+                pygame.Rect(x + 2, punta[1] + 9, 8, 4),
+            )
+
+        for x, color in (
+            (self.hitbox.left + 12, (255, 190, 115)),
+            (self.hitbox.centerx, (245, 142, 184)),
+            (self.hitbox.right - 12, (255, 220, 121)),
+        ):
+            y = base.top + 3
+            pygame.draw.circle(pantalla, color, (x, y), 5)
+            pygame.draw.circle(pantalla, (255, 246, 205), (x, y), 2)
 
     def quitar_burbuja(self, burbuja: Burbuja) -> None:
         """Retira una burbuja después de que impacta al jugador."""
@@ -592,14 +609,12 @@ class EnemigoVolcan(EntidadBase):
                     self.VELOCIDAD_BURBUJA_MAX,
                 ),
                 radio=random.randint(radio_minimo, radio_maximo),
-                danio=self.DANIO_BURBUJA,
             )
         )
 
 
 __all__ = [
     "Burbuja",
-    "ComponenteSalud",
     "EnemigoVolcan",
     "EntidadBase",
     "Jugador",

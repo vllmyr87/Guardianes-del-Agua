@@ -52,9 +52,59 @@ class _OndaImpacto:
         pantalla.blit(capa, (self.x - centro[0], self.y - centro[1]))
 
 
+class _OndaBurbuja:
+    """Onda acuática pequeña y suave al contacto con una burbuja."""
+
+    DURACION = 0.3
+    RADIO_INICIAL = 2
+    RADIO_MAXIMO = 15
+    COLOR = (165, 235, 239)
+
+    def __init__(self, x: int, y: int) -> None:
+        self.x = x
+        self.y = y
+        self.tiempo = 0.0
+
+    def actualizar(self, delta_time: float) -> bool:
+        self.tiempo += delta_time
+        return self.tiempo < self.DURACION
+
+    def dibujar(self, pantalla: pygame.Surface) -> None:
+        progreso = min(self.tiempo / self.DURACION, 1.0)
+        radio = round(
+            self.RADIO_INICIAL
+            + (self.RADIO_MAXIMO - self.RADIO_INICIAL) * progreso
+        )
+        alpha = round(125 * (1.0 - progreso))
+        diametro = radio * 2 + 4
+        centro = (diametro // 2, diametro // 2)
+        capa = pygame.Surface((diametro, diametro), pygame.SRCALPHA)
+        pygame.draw.circle(capa, (*self.COLOR, alpha), centro, radio, width=2)
+        pygame.draw.circle(
+            capa,
+            (*self.COLOR, alpha // 2),
+            centro,
+            max(1, radio - 5),
+            width=1,
+        )
+        pantalla.blit(capa, (self.x - centro[0], self.y - centro[1]))
+
+
 class EscenaNivel1(EscenaBase):
     """Nivel inicial con una actividad breve de limpieza del agua."""
 
+    TECLAS_MOVIMIENTO = frozenset(
+        (
+            pygame.K_LEFT,
+            pygame.K_RIGHT,
+            pygame.K_UP,
+            pygame.K_DOWN,
+            pygame.K_a,
+            pygame.K_d,
+            pygame.K_w,
+            pygame.K_s,
+        )
+    )
     CALIDAD_INICIAL = 25
     CALIDAD_MAXIMA = 100
     LIMITE_SUPERIOR_LAGUNA = 148
@@ -63,8 +113,6 @@ class EscenaNivel1(EscenaBase):
     COLOR_SUELO_CONTAMINADO = EnemigoVolcan.COLOR_CUERPO
     COLOR_SUELO_MUSGO = (104, 139, 71)
     VOLUMEN_MUSICA_AVENTURA = 0.35
-    SALUD_REPARACION = 50
-    DURACION_INVULNERABILIDAD_REPARACION = 3.0
     VELOCIDAD_EMPUJE_VOLCAN = 210.0
     DURACION_EMPUJE_VOLCAN = 0.22
 
@@ -75,6 +123,7 @@ class EscenaNivel1(EscenaBase):
     def reiniciar(self) -> None:
         """Recrea el estado inicial del nivel para comenzar una partida nueva."""
         self._jugador = Jugador(x=120, y=165)
+        self._teclas_movimiento: set[int] = set()
         self._fuente = pygame.font.Font(None, 32)
         self._fuente_ui = pygame.font.Font(None, 25)
         self._fuente_mensaje = pygame.font.Font(None, 28)
@@ -154,7 +203,7 @@ class EscenaNivel1(EscenaBase):
         self._partida_terminada = False
         self._nivel_completado = False
         self._tiempo_resultado = 0.0
-        self._ondas_impacto: list[_OndaImpacto] = []
+        self._ondas_impacto: list[_OndaImpacto | _OndaBurbuja] = []
         self._musica_aventura_cargada = False
         self._sonido_victoria_reproducido = False
         self._boton_jugar_otra_vez = pygame.Rect(360, 545, 260, 58)
@@ -162,10 +211,10 @@ class EscenaNivel1(EscenaBase):
         self._hover_boton_resultado: pygame.Rect | None = None
         self._sonido_victoria: pygame.mixer.Sound | None = None
         self._sonido_recoleccion: pygame.mixer.Sound | None = None
-        self._sonido_danio: pygame.mixer.Sound | None = None
+        self._sonido_aviso: pygame.mixer.Sound | None = None
         self._cargar_sonido_victoria()
         self._cargar_sonido_recoleccion()
-        self._cargar_sonido_danio()
+        self._cargar_sonido_aviso()
 
     def al_activar(self) -> None:
         """Inicia la música ambiental al entrar en una partida activa."""
@@ -173,10 +222,11 @@ class EscenaNivel1(EscenaBase):
 
     def al_desactivar(self) -> None:
         """Detiene los sonidos del nivel al salir de la escena."""
+        self._teclas_movimiento.clear()
         self._detener_musica_aventura()
         self._detener_sonido_victoria()
         self._detener_sonido_recoleccion()
-        self._detener_sonido_danio()
+        self._detener_sonido_aviso()
 
     @property
     def calidad_agua(self) -> int:
@@ -198,7 +248,7 @@ class EscenaNivel1(EscenaBase):
                 if self._boton_jugar_otra_vez.collidepoint(evento.pos):
                     self._detener_sonido_victoria()
                     self._detener_sonido_recoleccion()
-                    self._detener_sonido_danio()
+                    self._detener_sonido_aviso()
                     self.reiniciar()
                     self._iniciar_musica_aventura()
                 elif self._boton_volver_menu.collidepoint(evento.pos):
@@ -207,15 +257,22 @@ class EscenaNivel1(EscenaBase):
                 if evento.key == pygame.K_RETURN:
                     self._detener_sonido_victoria()
                     self._detener_sonido_recoleccion()
-                    self._detener_sonido_danio()
+                    self._detener_sonido_aviso()
                     self.reiniciar()
                     self._iniciar_musica_aventura()
                 elif evento.key == pygame.K_ESCAPE:
                     self._gestor_escenas.cambiar_escena(EstadoEscena.MENU)
             return
 
-        if evento.type == pygame.KEYDOWN and evento.key == pygame.K_ESCAPE:
-            self._gestor_escenas.cambiar_escena(EstadoEscena.MENU)
+        if evento.type == pygame.WINDOWFOCUSLOST:
+            self._teclas_movimiento.clear()
+        elif evento.type == pygame.KEYDOWN:
+            if evento.key == pygame.K_ESCAPE:
+                self._gestor_escenas.cambiar_escena(EstadoEscena.MENU)
+            elif evento.key in self.TECLAS_MOVIMIENTO:
+                self._teclas_movimiento.add(evento.key)
+        elif evento.type == pygame.KEYUP:
+            self._teclas_movimiento.discard(evento.key)
 
     def actualizar(self, delta_time: float) -> None:
         """Actualiza el estado del nivel con soporte completo para delta_time."""
@@ -229,7 +286,10 @@ class EscenaNivel1(EscenaBase):
                 self._tiempo_resultado += delta_time
             return
 
-        teclas = pygame.key.get_pressed()
+        teclas = {
+            tecla: tecla in self._teclas_movimiento
+            for tecla in self.TECLAS_MOVIMIENTO
+        }
         self._jugador.actualizar_con_teclas(teclas, delta_time)
         self._jugador.limitar_en_rect(self._area_juego)
 
@@ -252,22 +312,23 @@ class EscenaNivel1(EscenaBase):
     def _actualizar_ataques_volcanes(self) -> None:
         for volcan in self._volcanes:
             direccion_empuje = self._separar_jugador_del_volcan(volcan)
-            if direccion_empuje is not None and self._intentar_daniar_jugador(
-                volcan.DANIO_CONTACTO,
-                "El volcán es natural; toma distancia con calma.",
-            ):
+            if direccion_empuje is not None:
                 self._jugador.aplicar_empuje(
                     *direccion_empuje,
                     self.VELOCIDAD_EMPUJE_VOLCAN,
                     self.DURACION_EMPUJE_VOLCAN,
                 )
                 self._crear_onda_impacto(volcan, direccion_empuje)
+                self._registrar_contacto(
+                    "El volcán es natural; toma distancia con calma."
+                )
 
             for burbuja in volcan.burbujas[:]:
                 if burbuja.hurtbox.colliderect(self._jugador.hurtbox):
+                    centro = burbuja.hurtbox.center
                     volcan.quitar_burbuja(burbuja)
-                    self._intentar_daniar_jugador(
-                        burbuja.danio,
+                    self._ondas_impacto.append(_OndaBurbuja(*centro))
+                    self._registrar_contacto(
                         "Las burbujas volcánicas son naturales, no son residuos.",
                     )
 
@@ -342,34 +403,11 @@ class EscenaNivel1(EscenaBase):
             y = volcan.hitbox.top if direccion_y < 0 else volcan.hitbox.bottom
         self._ondas_impacto.append(_OndaImpacto(x, y))
 
-    def _intentar_daniar_jugador(self, danio: int, causa: str) -> bool:
-        if (
-            self._partida_terminada
-            or self._jugador.temporizador_invulnerable > 0
-            or not self._jugador.salud.esta_vivo()
-        ):
-            return False
-
-        self._jugador.salud.recibir_danio(danio)
-        self._jugador.temporizador_invulnerable = 1.0
-        self._reproducir_sonido_danio()
-        if self._jugador.salud.esta_vivo():
-            self._mostrar_mensaje(
-                f"{causa} Salud: {self._jugador.salud.vida_actual}."
-            )
-        else:
-            self._recuperar_dron()
-        return True
-
-    def _recuperar_dron(self) -> None:
-        """Restaura energía y ofrece invulnerabilidad en vez de terminar la partida."""
-        self._jugador.salud.vida_actual = self.SALUD_REPARACION
-        self._jugador.temporizador_invulnerable = (
-            self.DURACION_INVULNERABILIDAD_REPARACION
-        )
-        self._mostrar_mensaje(
-            "¡El dron se reparó! Recuperaste energía y tienes unos segundos de protección."
-        )
+    def _registrar_contacto(self, mensaje: str) -> None:
+        if self._partida_terminada:
+            return
+        self._reproducir_sonido_aviso()
+        self._mostrar_mensaje(mensaje)
 
     def dibujar(self, pantalla: pygame.Surface) -> None:
         """Dibuja el agua, los objetos interactivos, el jugador y la guía visual."""
@@ -443,6 +481,8 @@ class EscenaNivel1(EscenaBase):
         self._calidad_agua = self.CALIDAD_MAXIMA
         self._nivel_completado = True
         self._partida_terminada = True
+        for volcan in self._volcanes:
+            volcan.florecer()
         self._tiempo_resultado = 0.0
         self._mensaje = ""
         self._tiempo_mensaje = 0.0
@@ -559,8 +599,8 @@ class EscenaNivel1(EscenaBase):
         except pygame.error:
             _LOGGER.exception("No se pudo detener el sonido de recolección.")
 
-    def _cargar_sonido_danio(self) -> None:
-        """Carga el efecto de daño que acompaña a la pérdida de salud."""
+    def _cargar_sonido_aviso(self) -> None:
+        """Carga el efecto breve que avisa de un contacto con un peligro natural."""
         ruta = (
             Path(__file__).resolve().parents[2]
             / "assets"
@@ -572,27 +612,27 @@ class EscenaNivel1(EscenaBase):
 
         try:
             if pygame.mixer.get_init() is not None:
-                self._sonido_danio = pygame.mixer.Sound(str(ruta))
+                self._sonido_aviso = pygame.mixer.Sound(str(ruta))
         except (pygame.error, OSError):
-            self._sonido_danio = None
+            self._sonido_aviso = None
 
-    def _reproducir_sonido_danio(self) -> None:
-        """Reproduce el efecto de daño en paralelo con la música y otros efectos."""
-        if self._sonido_danio is None:
+    def _reproducir_sonido_aviso(self) -> None:
+        """Reproduce un aviso sin penalizar el progreso de la partida."""
+        if self._sonido_aviso is None:
             return
         try:
-            self._sonido_danio.play()
+            self._sonido_aviso.play()
         except pygame.error:
-            _LOGGER.exception("No se pudo reproducir el sonido de daño.")
+            _LOGGER.exception("No se pudo reproducir el sonido de aviso.")
 
-    def _detener_sonido_danio(self) -> None:
-        """Detiene el efecto de daño al abandonar o reiniciar el nivel."""
-        if self._sonido_danio is None or pygame.mixer.get_init() is None:
+    def _detener_sonido_aviso(self) -> None:
+        """Detiene el sonido de aviso al abandonar o reiniciar el nivel."""
+        if self._sonido_aviso is None or pygame.mixer.get_init() is None:
             return
         try:
-            self._sonido_danio.stop()
+            self._sonido_aviso.stop()
         except pygame.error:
-            _LOGGER.exception("No se pudo detener el sonido de daño.")
+            _LOGGER.exception("No se pudo detener el sonido de aviso.")
 
     def _actualizar_colores_peces(self) -> None:
         for pez in self._peces:
@@ -733,7 +773,7 @@ class EscenaNivel1(EscenaBase):
             )
 
     def _dibujar_hud(self, pantalla: pygame.Surface) -> None:
-        panel = pygame.Rect(14, 12, 1000, 118)
+        panel = pygame.Rect(14, 12, 770, 118)
         pygame.draw.rect(pantalla, (5, 33, 48), panel, border_radius=12)
 
         titulo = self._fuente.render("Misión: recuperar la laguna", True, COLOR_TEXTO)
@@ -768,13 +808,6 @@ class EscenaNivel1(EscenaBase):
             COLOR_TEXTO,
         )
         pantalla.blit(contador, (610, 55))
-        salud = self._fuente_ui.render(
-            f"Salud: {self._jugador.salud.vida_actual}",
-            True,
-            COLOR_TEXTO,
-        )
-        pantalla.blit(salud, (810, 55))
-
         indicacion = self._fuente_ui.render(
             "Retira residuos humanos para limpiar la laguna; respeta a los peces.",
             True,
@@ -847,8 +880,8 @@ class EscenaNivel1(EscenaBase):
 
         datos = (
             f"🗑️ Residuos recogidos: {self._total_residuos}/{self._total_residuos}",
-            f"❤️ Salud restante: {self._jugador.salud.vida_actual}",
             "⭐ Calidad del agua: 100% - Saludable",
+            "✨ Los tropiezos no borran tu progreso",
         )
         for indice, dato in enumerate(datos):
             texto = self._fuente_dato_resultado.render(dato, True, COLOR_TEXTO)
