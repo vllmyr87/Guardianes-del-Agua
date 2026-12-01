@@ -2,13 +2,13 @@
 
 import math
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pygame
 
 from Entidades import (
     Burbuja,
-    ComponenteSalud,
     EnemigoVolcan,
     Jugador,
     Pez,
@@ -55,6 +55,130 @@ class GestorEscenasTests(unittest.TestCase):
 
         self.assertIsInstance(self.gestor.escena_actual, EscenaNivel1)
 
+    def test_hover_del_menu_agranda_el_boton_un_cinco_por_ciento(self) -> None:
+        escena = EscenaMenu(self.gestor)
+        boton_original = escena._boton_comenzar.copy()
+
+        escena.manejar_evento(
+            pygame.event.Event(
+                pygame.MOUSEMOTION,
+                pos=boton_original.center,
+            )
+        )
+        escena.actualizar(1.0)
+
+        boton_ampliado = escena._obtener_rectangulo_boton(escena._escala_boton)
+        self.assertEqual(
+            boton_ampliado.size,
+            (
+                round(boton_original.width * 1.05),
+                round(boton_original.height * 1.05),
+            ),
+        )
+        self.assertEqual(boton_ampliado.center, boton_original.center)
+
+        escena.manejar_evento(
+            pygame.event.Event(pygame.MOUSEMOTION, pos=(0, 0))
+        )
+        escena.actualizar(1.0)
+        boton_reducido = escena._obtener_rectangulo_boton(escena._escala_boton)
+        self.assertEqual(boton_reducido.size, boton_original.size)
+
+    def test_comenzar_partida_reproduce_musica_en_bucle(self) -> None:
+        ruta_audio = (
+            Path(__file__).resolve().parents[1]
+            / "assets"
+            / "audio"
+            / "sonido_aventura_loop.wav"
+        )
+
+        with (
+            patch.object(pygame.mixer, "get_init", return_value=(44100, -16, 2)),
+            patch.object(pygame.mixer.music, "load") as cargar,
+            patch.object(pygame.mixer.music, "set_volume") as volumen,
+            patch.object(pygame.mixer.music, "play") as reproducir,
+        ):
+            self.gestor.cambiar_escena(EstadoEscena.JUEGO)
+
+        cargar.assert_called_once_with(str(ruta_audio))
+        volumen.assert_called_once_with(EscenaNivel1.VOLUMEN_MUSICA_AVENTURA)
+        reproducir.assert_called_once_with(loops=-1)
+
+    def test_recoger_residuo_reproduce_efecto_sobre_la_musica(self) -> None:
+        escena = self.escena_nivel
+        escena._sonido_recoleccion = Mock()
+        residuo = escena._residuos[0]
+        escena._jugador.x = residuo.rectangulo.centerx - escena._jugador.ancho // 2
+        escena._jugador.y = residuo.rectangulo.centery - escena._jugador.alto // 2
+        escena._jugador.actualizar_hitbox()
+
+        with patch.object(pygame.mixer.music, "stop") as detener_musica:
+            escena._actualizar_interacciones(0)
+
+        escena._sonido_recoleccion.play.assert_called_once_with()
+        detener_musica.assert_not_called()
+        self.assertNotIn(residuo, escena._residuos)
+
+    def test_sonidos_de_aviso_y_recoleccion_pueden_coincidir(self) -> None:
+        escena = self.escena_nivel
+        escena._sonido_aviso = Mock()
+        escena._sonido_recoleccion = Mock()
+        residuo = escena._residuos[0]
+        escena._jugador.x = residuo.rectangulo.centerx - escena._jugador.ancho // 2
+        escena._jugador.y = residuo.rectangulo.centery - escena._jugador.alto // 2
+        escena._jugador.actualizar_hitbox()
+        volcan = escena._volcanes[0]
+        volcan._tiempo_hasta_burbuja = 10
+        volcan.burbujas.append(
+            Burbuja(
+                x=escena._jugador.hurtbox.centerx,
+                y=escena._jugador.hurtbox.centery,
+                velocidad=0,
+                radio=8,
+            )
+        )
+
+        escena.actualizar(0)
+
+        escena._sonido_aviso.play.assert_called_once_with()
+        escena._sonido_recoleccion.play.assert_called_once_with()
+        self.assertNotIn(residuo, escena._residuos)
+
+    def test_musica_de_aventura_se_detiene_antes_del_sonido_de_victoria(self) -> None:
+        escena = self.escena_nivel
+        secuencia_audio: list[str] = []
+        escena._sonido_victoria = Mock()
+        escena._sonido_victoria.play.side_effect = lambda: secuencia_audio.append(
+            "victoria"
+        )
+
+        with (
+            patch.object(pygame.mixer, "get_init", return_value=(44100, -16, 2)),
+            patch.object(
+                pygame.mixer.music,
+                "stop",
+                side_effect=lambda: secuencia_audio.append("detener_aventura"),
+            ),
+        ):
+            escena._completar_nivel()
+
+        self.assertEqual(secuencia_audio, ["detener_aventura", "victoria"])
+
+    def test_contactar_un_peligro_no_reinicia_el_progreso(self) -> None:
+        escena = self.escena_nivel
+        escena._calidad_agua = 60
+        escena._sonido_aviso = Mock()
+        residuos_restantes = len(escena._residuos)
+
+        escena._registrar_contacto("Sigue explorando con calma.")
+
+        self.assertFalse(escena._partida_terminada)
+        self.assertFalse(escena._nivel_completado)
+        self.assertIn("sigue explorando", escena._mensaje.lower())
+        self.assertEqual(len(escena._residuos), residuos_restantes)
+        self.assertEqual(escena.calidad_agua, 60)
+        escena._sonido_aviso.play.assert_called_once_with()
+
     def test_tecla_escape_vuelve_al_menu(self) -> None:
         self.gestor.cambiar_escena(EstadoEscena.JUEGO)
         evento = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
@@ -63,13 +187,16 @@ class GestorEscenasTests(unittest.TestCase):
 
         self.assertIsInstance(self.gestor.escena_actual, EscenaMenu)
 
-    def test_escena_activa_se_actualiza_y_dibuja(self) -> None:
+    def test_menu_activo_se_actualiza_y_dibuja(self) -> None:
         pantalla = pygame.Surface((1280, 720))
 
         self.gestor.actualizar(1 / 60)
         self.gestor.dibujar(pantalla)
 
-        self.assertEqual(pantalla.get_at((0, 0))[:3], COLOR_FONDO)
+        self.assertEqual(
+            pantalla.get_at((0, 0))[:3],
+            EscenaMenu.COLOR_AGUA_OSCURA,
+        )
 
     def test_laguna_y_elementos_de_juego_quedan_bajo_el_panel_de_datos(self) -> None:
         escena = EscenaNivel1(self.gestor)
@@ -196,7 +323,6 @@ class GestorEscenasTests(unittest.TestCase):
             y=escena.LIMITE_SUPERIOR_LAGUNA + 30,
             velocidad=200,
             radio=8,
-            danio=10,
         )
         volcan.burbujas.append(burbuja_cerca_de_superficie)
         volcan.actualizar(0.3)
@@ -207,7 +333,7 @@ class GestorEscenasTests(unittest.TestCase):
         escena = EscenaNivel1(self.gestor)
         volcan = escena._volcanes[0]
         pantalla = pygame.Surface((100, 100))
-        burbuja = Burbuja(50, 50, 100, 10, 10)
+        burbuja = Burbuja(50, 50, 100, 10)
 
         burbuja.dibujar(pantalla)
 
@@ -227,8 +353,10 @@ class GestorEscenasTests(unittest.TestCase):
             volcan.RADIO_BURBUJA_PEQUENA[1],
         )
 
-    def test_colision_con_burbuja_resta_salud_y_consume_el_proyectil(self) -> None:
+    def test_colision_con_burbuja_avisa_y_no_penaliza(self) -> None:
         escena = EscenaNivel1(self.gestor)
+        escena._sonido_aviso = Mock()
+        calidad_inicial = escena.calidad_agua
         volcan = escena._volcanes[0]
         volcan._tiempo_hasta_burbuja = 10
         burbuja = Burbuja(
@@ -236,15 +364,38 @@ class GestorEscenasTests(unittest.TestCase):
             y=escena._jugador.hurtbox.centery,
             velocidad=150,
             radio=8,
-            danio=volcan.DANIO_BURBUJA,
         )
+        centro_burbuja = burbuja.hurtbox.center
         volcan.burbujas.append(burbuja)
 
         escena.actualizar(0)
 
-        self.assertEqual(escena._jugador.salud.vida_actual, 90)
-        self.assertEqual(escena._jugador.temporizador_invulnerable, 1.0)
         self.assertNotIn(burbuja, volcan.burbujas)
+        self.assertEqual(escena.calidad_agua, calidad_inicial)
+        self.assertFalse(escena._partida_terminada)
+        escena._sonido_aviso.play.assert_called_once_with()
+        self.assertIn("naturales, no son residuos", escena._mensaje.lower())
+        self.assertEqual(len(escena._ondas_impacto), 1)
+        onda = escena._ondas_impacto[0]
+        self.assertEqual((onda.x, onda.y), centro_burbuja)
+        self.assertLess(onda.RADIO_MAXIMO, 38)
+
+        escena.actualizar(onda.DURACION + 0.01)
+
+        self.assertEqual(escena._ondas_impacto, [])
+
+    def test_pez_aliado_da_pista_sin_penalizacion(self) -> None:
+        escena = self.escena_nivel
+        pez = escena._peces[0]
+        escena._sonido_aviso = Mock()
+        escena._jugador.x = pez.x
+        escena._jugador.y = pez.y
+        escena._jugador.actualizar_hitbox()
+
+        escena._actualizar_interacciones(0)
+
+        self.assertIn("aliados", escena._mensaje.lower())
+        escena._sonido_aviso.play.assert_not_called()
 
     def test_cambiar_a_escena_no_registrada_informa_error(self) -> None:
         gestor_sin_escenas = GestorEscenas()
@@ -252,35 +403,10 @@ class GestorEscenasTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             gestor_sin_escenas.cambiar_escena(EstadoEscena.MENU)
 
-    def test_componente_salud_resta_danio_y_detecta_si_sigue_vivo(self) -> None:
-        salud = ComponenteSalud(100)
+    def test_jugador_no_tiene_puntos_de_salud(self) -> None:
+        jugador = Jugador(0, 0)
 
-        salud.recibir_danio(35)
-
-        self.assertEqual(salud.vida_actual, 65)
-        self.assertTrue(salud.esta_vivo())
-
-    def test_componente_salud_no_permite_vida_negativa(self) -> None:
-        salud = ComponenteSalud(20)
-
-        salud.recibir_danio(30)
-
-        self.assertEqual(salud.vida_actual, 0)
-        self.assertFalse(salud.esta_vivo())
-
-    def test_componente_salud_rechaza_valores_invalidos(self) -> None:
-        with self.assertRaises(ValueError):
-            ComponenteSalud(0)
-
-        salud = ComponenteSalud(50)
-        with self.assertRaises(ValueError):
-            salud.recibir_danio(-1)
-
-    def test_jugador_inicializa_su_componente_salud(self) -> None:
-        jugador = Jugador(0, 0, vida_inicial=80)
-
-        self.assertIsInstance(jugador.salud, ComponenteSalud)
-        self.assertEqual(jugador.salud.vida_actual, 80)
+        self.assertFalse(hasattr(jugador, "salud"))
 
     def test_dron_recuperador_tiene_hurtbox_del_tamano_visual(self) -> None:
         jugador = Jugador(100, 100)
@@ -313,69 +439,97 @@ class GestorEscenasTests(unittest.TestCase):
         self.assertEqual(jugador.hurtbox, jugador.hitbox)
         self.assertFalse(hasattr(jugador, "attackbox"))
 
-    def test_los_tres_volcanes_danan_por_contacto_y_respetan_invulnerabilidad(
-        self,
-    ) -> None:
+    def test_los_tres_volcanes_desplazan_sin_penalizar(self) -> None:
         escena = EscenaNivel1(self.gestor)
-        salud_esperada = 100
         for indice, volcan in enumerate(escena._volcanes):
             if indice:
-                escena._jugador.temporizador_invulnerable = 0.0
+                escena._jugador.temporizador_empuje = 0.0
+                escena._jugador.vx = 0.0
+                escena._jugador.vy = 0.0
             escena._jugador.x = volcan.x + (volcan.ancho - escena._jugador.ancho) / 2
             escena._jugador.y = volcan.y + (volcan.alto - escena._jugador.alto) / 2
             escena._jugador.actualizar_hitbox()
             escena.actualizar(0)
 
-            salud_esperada -= volcan.DANIO_CONTACTO
-            self.assertTrue(escena._jugador.hurtbox.colliderect(volcan.hurtbox))
-            self.assertEqual(escena._jugador.salud.vida_actual, salud_esperada)
-            self.assertEqual(escena._jugador.temporizador_invulnerable, 1.0)
+            self.assertFalse(escena._jugador.hitbox.colliderect(volcan.hitbox))
+            self.assertEqual(
+                escena._jugador.vy,
+                -escena.VELOCIDAD_EMPUJE_VOLCAN,
+            )
+            self.assertEqual(
+                escena._jugador.temporizador_empuje,
+                escena.DURACION_EMPUJE_VOLCAN,
+            )
             escena.actualizar(0)
-            self.assertEqual(escena._jugador.salud.vida_actual, salud_esperada)
 
-        escena._jugador.actualizar(0.5)
-        self.assertAlmostEqual(escena._jugador.temporizador_invulnerable, 0.5)
-        escena._jugador.actualizar(0.5)
-        self.assertEqual(escena._jugador.temporizador_invulnerable, 0.0)
+    def test_empuje_del_volcan_amortigua_y_luego_devuelve_el_control(self) -> None:
+        jugador = Jugador(100, 100)
+        jugador.aplicar_empuje(1, 0, velocidad=200, duracion=0.2)
 
-    def test_fin_de_partida_congela_el_nivel_y_enter_reinicia(self) -> None:
+        jugador.actualizar_con_teclas({pygame.K_LEFT: True}, 0.1)
+
+        self.assertGreater(jugador.x, 100)
+        self.assertGreater(jugador.vx, 0)
+        self.assertGreater(jugador.temporizador_empuje, 0)
+
+        jugador.actualizar_con_teclas({pygame.K_LEFT: True}, 0.2)
+        jugador.actualizar_con_teclas({pygame.K_LEFT: True}, 0.01)
+
+        self.assertLess(jugador.vx, 0)
+        self.assertEqual(jugador.temporizador_empuje, 0)
+
+    def test_impacto_lateral_con_volcan_empuja_en_direccion_opuesta(self) -> None:
+        escena = EscenaNivel1(self.gestor)
+        volcan = escena._volcanes[0]
+        jugador = escena._jugador
+        jugador.x = volcan.x - jugador.ancho + 8
+        jugador.y = volcan.y
+        jugador.actualizar_hitbox()
+
+        escena.actualizar(0)
+
+        self.assertFalse(jugador.hitbox.colliderect(volcan.hitbox))
+        self.assertEqual(jugador.x, volcan.x - jugador.ancho)
+        self.assertEqual(jugador.vx, -escena.VELOCIDAD_EMPUJE_VOLCAN)
+
+    def test_impacto_desde_la_derecha_empuja_hacia_la_derecha(self) -> None:
+        escena = EscenaNivel1(self.gestor)
+        volcan = escena._volcanes[0]
+        jugador = escena._jugador
+        jugador.x = volcan.x + volcan.ancho - 8
+        jugador.y = volcan.y
+        jugador.actualizar_hitbox()
+
+        escena.actualizar(0)
+
+        self.assertFalse(jugador.hitbox.colliderect(volcan.hitbox))
+        self.assertEqual(jugador.x, volcan.x + volcan.ancho)
+        self.assertEqual(jugador.vx, escena.VELOCIDAD_EMPUJE_VOLCAN)
+        self.assertEqual(len(escena._ondas_impacto), 1)
+        onda = escena._ondas_impacto[0]
+        self.assertEqual((onda.x, onda.y), (volcan.hitbox.right, jugador.hitbox.centery))
+
+        escena.dibujar(pygame.Surface((1280, 720)))
+        escena.actualizar(onda.DURACION)
+
+        self.assertEqual(escena._ondas_impacto, [])
+
+    def test_contacto_con_peligro_no_congela_el_nivel(self) -> None:
         escena = self.escena_nivel
         self.gestor.cambiar_escena(EstadoEscena.JUEGO)
-        escena._jugador.salud.vida_actual = 10
-        escena._intentar_daniar_jugador(10, "Daño de prueba.")
+        escena._calidad_agua = 60
         posicion_pez = escena._peces[0].x
-        posicion_residuo = escena._residuos[0].rectangulo.copy()
 
         escena.actualizar(0.5)
 
-        self.assertTrue(escena._partida_terminada)
-        self.assertEqual(escena._peces[0].x, posicion_pez)
-        self.assertEqual(escena._residuos[0].rectangulo, posicion_residuo)
-        pantalla = pygame.Surface((1280, 720))
-        escena.dibujar(pantalla)
-        self.assertNotEqual(pantalla.get_at((0, 0))[:3], COLOR_FONDO)
-
-        escena.manejar_evento(
-            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
-        )
-
         self.assertFalse(escena._partida_terminada)
-        self.assertEqual(escena._jugador.salud.vida_actual, 100)
-        self.assertEqual(escena.calidad_agua, escena.CALIDAD_INICIAL)
-        self.assertEqual(len(escena._residuos), 10)
-
-        escena._jugador.salud.vida_actual = 1
-        escena._intentar_daniar_jugador(1, "Daño de prueba.")
-        escena.manejar_evento(
-            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
-        )
-        self.assertIsInstance(self.gestor.escena_actual, EscenaMenu)
+        self.assertEqual(escena.calidad_agua, 60)
+        self.assertNotEqual(escena._peces[0].x, posicion_pez)
 
     def test_escape_y_comenzar_desde_menu_inicia_partida_nueva(self) -> None:
         escena = self.escena_nivel
         self.gestor.cambiar_escena(EstadoEscena.JUEGO)
         escena._calidad_agua = 70
-        escena._jugador.salud.vida_actual = 40
 
         escena.manejar_evento(
             pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
@@ -386,8 +540,36 @@ class GestorEscenasTests(unittest.TestCase):
 
         self.assertIs(self.gestor.escena_actual, escena)
         self.assertEqual(escena.calidad_agua, escena.CALIDAD_INICIAL)
-        self.assertEqual(escena._jugador.salud.vida_actual, 100)
         self.assertEqual(len(escena._residuos), 10)
+
+    def test_volver_al_menu_y_reiniciar_permite_completar_nivel(self) -> None:
+        escena = self.escena_nivel
+        self.gestor.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
+        )
+
+        escena.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+        )
+        self.gestor.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
+        )
+
+        self.assertIs(self.gestor.escena_actual, escena)
+        self.assertFalse(hasattr(escena._jugador, "salud"))
+        self.assertEqual(escena.calidad_agua, escena.CALIDAD_INICIAL)
+        self.assertEqual(len(escena._residuos), escena._total_residuos)
+        self.assertFalse(escena._partida_terminada)
+
+        for residuo in escena._residuos[:]:
+            escena._jugador.x = residuo.rectangulo.centerx - escena._jugador.ancho // 2
+            escena._jugador.y = residuo.rectangulo.centery - escena._jugador.alto // 2
+            escena._jugador.actualizar_hitbox()
+            escena._actualizar_interacciones(0)
+
+        self.assertEqual(len(escena._residuos), 0)
+        self.assertEqual(escena.calidad_agua, escena.CALIDAD_MAXIMA)
+        self.assertTrue(escena._nivel_completado)
 
     def test_jugador_se_mueve_con_flechas_y_delta_time(self) -> None:
         escena = EscenaNivel1(self.gestor)
@@ -410,6 +592,93 @@ class GestorEscenasTests(unittest.TestCase):
         self.assertAlmostEqual(desplazamiento_x, desplazamiento_y)
         self.assertEqual(escena._jugador.hitbox.x, int(escena._jugador.x))
         self.assertEqual(escena._jugador.hitbox.y, int(escena._jugador.y))
+
+    def test_escena_mueve_el_dron_en_las_ocho_direcciones(self) -> None:
+        direcciones = (
+            ("izquierda", (pygame.K_LEFT,), -1, 0),
+            ("derecha", (pygame.K_RIGHT,), 1, 0),
+            ("arriba", (pygame.K_UP,), 0, -1),
+            ("abajo", (pygame.K_DOWN,), 0, 1),
+            ("A", (pygame.K_a,), -1, 0),
+            ("D", (pygame.K_d,), 1, 0),
+            ("W", (pygame.K_w,), 0, -1),
+            ("S", (pygame.K_s,), 0, 1),
+            ("diagonal arriba izquierda", (pygame.K_LEFT, pygame.K_UP), -1, -1),
+            ("diagonal arriba derecha", (pygame.K_RIGHT, pygame.K_UP), 1, -1),
+            ("diagonal abajo izquierda", (pygame.K_LEFT, pygame.K_DOWN), -1, 1),
+            ("diagonal abajo derecha", (pygame.K_RIGHT, pygame.K_DOWN), 1, 1),
+        )
+
+        for nombre, teclas, direccion_x, direccion_y in direcciones:
+            with self.subTest(direccion=nombre):
+                escena = EscenaNivel1(self.gestor)
+                escena._jugador.x = 500.0
+                escena._jugador.y = 300.0
+                escena._jugador.actualizar_hitbox()
+                for tecla in teclas:
+                    escena.manejar_evento(
+                        pygame.event.Event(pygame.KEYDOWN, key=tecla)
+                    )
+
+                escena.actualizar(0.1)
+
+                desplazamiento_x = escena._jugador.x - 500.0
+                desplazamiento_y = escena._jugador.y - 300.0
+                signo_x = (desplazamiento_x > 0) - (desplazamiento_x < 0)
+                signo_y = (desplazamiento_y > 0) - (desplazamiento_y < 0)
+                self.assertEqual(signo_x, direccion_x)
+                self.assertEqual(signo_y, direccion_y)
+                self.assertAlmostEqual(
+                    math.hypot(desplazamiento_x, desplazamiento_y),
+                    escena._jugador.velocidad_submarina * 0.1,
+                )
+
+    def test_tecla_soltada_o_perder_foco_detiene_el_movimiento(self) -> None:
+        escena = EscenaNivel1(self.gestor)
+        escena._jugador.x = 500.0
+        escena._jugador.y = 300.0
+        escena._jugador.actualizar_hitbox()
+
+        escena.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN)
+        )
+        escena.actualizar(0.1)
+        posicion_y = escena._jugador.y
+        escena.manejar_evento(
+            pygame.event.Event(pygame.KEYUP, key=pygame.K_DOWN)
+        )
+        escena.actualizar(0.1)
+        self.assertEqual(escena._jugador.y, posicion_y)
+
+        escena.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT)
+        )
+        escena.actualizar(0.1)
+        posicion_x = escena._jugador.x
+        escena.manejar_evento(pygame.event.Event(pygame.WINDOWFOCUSLOST))
+        escena.actualizar(0.1)
+
+        self.assertEqual(escena._jugador.x, posicion_x)
+
+    def test_dron_puede_bajar_hasta_el_limite_del_suelo(self) -> None:
+        escena = EscenaNivel1(self.gestor)
+        escena._volcanes.clear()
+        escena._jugador.x = 500.0
+        escena._jugador.y = 500.0
+        escena._jugador.actualizar_hitbox()
+        escena.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN)
+        )
+
+        for _ in range(20):
+            escena.actualizar(0.1)
+
+        self.assertEqual(
+            escena._jugador.y,
+            escena._suelo.top - escena._jugador.alto,
+        )
+        self.assertEqual(escena._jugador.hitbox.bottom, escena._suelo.top)
+        self.assertEqual(escena._jugador.vy, 0.0)
 
     def test_recoger_residuo_mejora_calidad_del_agua(self) -> None:
         escena = EscenaNivel1(self.gestor)
@@ -511,6 +780,11 @@ class GestorEscenasTests(unittest.TestCase):
     def test_recoger_todos_los_residuos_deja_el_agua_saludable(self) -> None:
         escena = EscenaNivel1(self.gestor)
         pantalla = pygame.Surface((1280, 720))
+        burbuja_activa = Burbuja(1100, 300, 100, 8)
+        escena._volcanes[0].burbujas.append(burbuja_activa)
+        self.assertTrue(
+            all(not volcan._jardin_submarino for volcan in escena._volcanes)
+        )
 
         escena.dibujar(pantalla)
         self.assertEqual(
@@ -538,10 +812,9 @@ class GestorEscenasTests(unittest.TestCase):
 
         self.assertEqual(escena.calidad_agua, 100)
         self.assertEqual(escena._color_agua(), escena.COLOR_AGUA_LIMPIA)
-        self.assertEqual(
-            pantalla.get_at((0, escena._suelo.top + 10))[:3],
-            escena.COLOR_SUELO_MUSGO,
-        )
+        self.assertEqual(escena._color_suelo(), escena.COLOR_SUELO_MUSGO)
+        self.assertTrue(escena._nivel_completado)
+        self.assertTrue(escena._partida_terminada)
         self.assertEqual(
             sum(escena.calidad_agua >= minimo for minimo, _ in escena._flora),
             len(escena._flora),
@@ -552,14 +825,77 @@ class GestorEscenasTests(unittest.TestCase):
                 for pez in escena._peces
             )
         )
-        self.assertEqual(pantalla.get_at((0, 0))[:3], COLOR_FONDO)
-        self.assertEqual(
-            pantalla.get_at((0, escena.LIMITE_SUPERIOR_LAGUNA))[:3],
-            escena.COLOR_AGUA_LIMPIA,
+        self.assertTrue(
+            all(volcan._jardin_submarino for volcan in escena._volcanes)
+        )
+        self.assertTrue(
+            all(not volcan.burbujas for volcan in escena._volcanes)
         )
 
-    def test_pez_movil_dania_al_jugador_pero_puede_seguir_limpiando(self) -> None:
+    def test_ultimo_residuo_activa_la_pantalla_de_victoria(self) -> None:
         escena = EscenaNivel1(self.gestor)
+        pantalla = pygame.Surface((1280, 720))
+        ruta_audio = (
+            Path(__file__).resolve().parents[1]
+            / "assets"
+            / "audio"
+            / "sonido_de_victoria.wav"
+        )
+
+        for residuo in escena._residuos[:]:
+            escena._jugador.x = residuo.rectangulo.centerx - escena._jugador.ancho // 2
+            escena._jugador.y = residuo.rectangulo.centery - escena._jugador.alto // 2
+            escena._jugador.actualizar_hitbox()
+            escena.actualizar(0)
+
+        posicion_jugador = (escena._jugador.x, escena._jugador.y)
+        escena.actualizar(0.5)
+
+        self.assertTrue(escena._nivel_completado)
+        self.assertTrue(escena._partida_terminada)
+        self.assertEqual(len(escena._residuos), 0)
+        self.assertTrue(ruta_audio.is_file())
+        self.assertGreater(escena._tiempo_resultado, 0)
+        self.assertEqual(escena._jugador.x, posicion_jugador[0])
+        self.assertEqual(escena._jugador.y, posicion_jugador[1])
+
+        escena.dibujar(pantalla)
+        self.assertNotEqual(pantalla.get_at((0, 0))[:3], COLOR_FONDO)
+
+        escena.manejar_evento(
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
+        )
+
+        self.assertFalse(escena._nivel_completado)
+        self.assertFalse(escena._partida_terminada)
+        self.assertEqual(len(escena._residuos), escena._total_residuos)
+
+    def test_boton_victoria_reinicia_o_vuelve_al_menu(self) -> None:
+        escena = EscenaNivel1(self.gestor)
+        escena._completar_nivel()
+
+        escena.manejar_evento(
+            pygame.event.Event(
+                pygame.MOUSEBUTTONDOWN,
+                button=1,
+                pos=escena._boton_jugar_otra_vez.center,
+            )
+        )
+        self.assertFalse(escena._nivel_completado)
+
+        escena._completar_nivel()
+        escena.manejar_evento(
+            pygame.event.Event(
+                pygame.MOUSEBUTTONDOWN,
+                button=1,
+                pos=escena._boton_volver_menu.center,
+            )
+        )
+        self.assertIsInstance(self.gestor.escena_actual, EscenaMenu)
+
+    def test_pez_movil_es_un_aliado_y_puede_seguir_limpiando(self) -> None:
+        escena = EscenaNivel1(self.gestor)
+        escena._sonido_aviso = Mock()
         calidad_inicial = escena.calidad_agua
         pez = escena._peces[0]
         escena._jugador.x = pez.x
@@ -568,8 +904,8 @@ class GestorEscenasTests(unittest.TestCase):
 
         escena.actualizar(0)
 
-        self.assertEqual(escena._jugador.salud.vida_actual, 100 - pez.DANIO)
-        self.assertIn("pez", escena._mensaje.lower())
+        self.assertIn("aliados", escena._mensaje.lower())
+        escena._sonido_aviso.play.assert_not_called()
 
         residuo = escena._residuos[0]
         escena._jugador.x = residuo.rectangulo.centerx - escena._jugador.ancho // 2
